@@ -1,10 +1,10 @@
 # Hard Level 3: THE ULTIMATE CHALLENGE - All tricks combined
-nb_drones: 50
+nb_drones: 15
 
 start_hub: start 0 0 [color=green]
 
 # Layer 1: Initial distribution nightmare
-hub: dist_gate1 1 -1 [color=orange]
+hub: dist_gate1 1 -1 [color=orange max_drones=5]
 hub: dist_gate2 1 1 [color=orange]
 hub: dist_gate3 1 0 [color=orange]
 

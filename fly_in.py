@@ -1,3 +1,8 @@
+"""Fly-In: A complete pathfiding simulated with drones.
+
+Contain the entry point of the entire simulation.
+"""
+
 import argparse
 import sys
 

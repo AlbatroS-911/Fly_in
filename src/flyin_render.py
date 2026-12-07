@@ -1,3 +1,5 @@
+"""Contain the FlyInRender class to draw."""
+
 from __future__ import annotations
 
 import os
@@ -12,7 +14,16 @@ from .simulation import Simulation
 
 
 class FlyInRender:
-    """Renders the simulation as an animated, resizable Pygame window."""
+    """Renders the simulation as an animated, resizable Pygame window.
+
+    One ``FlyinRender`` instance owns the window and all of its
+    rendering state (fonts, color table, loaded sprites, current
+    zoom/pan, and each drone's last drawn position) for the whole
+    run. The caller is expected to call :meth:`draw` once per
+    simulation turn; each call blocks for ``duration_sec`` while it
+    plays the eased animation from the previous turn's positions to
+    the new ones.
+    """
 
     def __init__(self, width: int = 1400, height: int = 900) -> None:
         """Open the Pygame window and load whatever sprites exist.
@@ -29,7 +40,6 @@ class FlyInRender:
                 themselves before constructing a ``GardenGUI``; this
                 is a defensive second check.
         """
-
         pygame.init()
         self.width = width
         self.height = height
@@ -100,6 +110,15 @@ class FlyInRender:
         ).copy()
 
     def _load_raw_sprites(self) -> None:
+        """Load whichever sprite assets exist from the ``assets/`` folder.
+
+        Each entry in the fixed asset map is loaded only if its file
+        actually exists on disk, which is what lets the whole GUI run
+        with no assets at all: every drawing method already falls
+        back to a colored shape when a sprite is missing from
+        :attr:`raw_sprites`, so a partially- or fully-empty
+        ``assets/`` folder never raises here.
+        """
         asset_map = {
             "rocket": "assets/rocket.png",
             "start": "assets/start.png",
@@ -118,7 +137,14 @@ class FlyInRender:
     def _update_scaled_sprites(
             self, node_radius: int, drone_radius: int
     ) -> None:
-        """Rebuild :attr:`scaled_sprites` if the zoom level has changed."""
+        """Rebuild :attr:`scaled_sprites` if the zoom level has changed.
+
+        A no-op whenever ``node_radius`` matches :attr:`last_radius`
+        from the previous call, so rescaling (a relatively expensive
+        Pygame operation) only happens when the window has actually
+        been zoomed or resized since the last turn, not on every
+        single animation frame.
+        """
         if self.last_radius == node_radius:
             return
         self.last_radius = node_radius
@@ -135,7 +161,20 @@ class FlyInRender:
                 )
 
     def _parse_color(self, color: str) -> Tuple[int, int, int]:
-        """Translate a map file's ``color=`` word into an RGB tuple."""
+        """Translate a map file's ``color=`` word into an RGB tuple.
+
+        Args:
+            color_str: The zone's ``color`` field, for example
+                ``"red"`` or ``"none"``. Matching is
+                case-insensitive.
+
+        Returns:
+            Tuple[int, int, int]: The matching RGB color, or a
+            neutral dark gray (``(45, 45, 55)``) for any word not in
+            the fixed lookup table (including the default
+            ``"none"``), so an unrecognized or absent color never
+            raises.
+        """
         colors_map = {
             "red": (214, 93, 104), "blue": (118, 159, 229),
             "green": (132, 191, 110), "yellow": (229, 194, 108),
@@ -154,8 +193,11 @@ class FlyInRender:
             pos: Tuple[int, int],
             center: bool = True
     ) -> None:
-        """Draw a text label on the top of a padded, outlined background box.
-        HUD
+        """Draw a text label on top of a padded, outlined background box.
+
+        Used for every label in the GUI: zone names, drone id badges,
+        and the HUD(Head-Up Display)'s two lines, so they all share one
+        consistent look and stay readable over the busy background.
         """
         text_surface = font.render(text, True, text_color)
         if center:
@@ -172,7 +214,17 @@ class FlyInRender:
         self.display.blit(text_surface, text_rect)
 
     def _fit_view(self, nodes: Dict[str, Node]) -> None:
-        """Recompute zoom and pan so every zone fits inside the window."""
+        """Recompute zoom and pan so every zone fits inside the window.
+
+        Called at the top of every :meth:`draw` call, so resizing the
+        window re-fits the view on the very next frame. Zoom is
+        capped at ``150.0`` pixels per map unit so a very small or
+        tightly clustered map does not zoom in to an absurd degree.
+
+        Args:
+            nodes: Every zone currently on the map, keyed by name.
+                A no-op if empty.
+        """
         if not nodes:
             return
         xs = [n.node_x for n in nodes.values()]
@@ -188,7 +240,21 @@ class FlyInRender:
         self.offset_y = min_y + grid_height / 2.0
 
     def _get_pos(self, x: int, y: int) -> Tuple[int, int]:
-        """Convert a map-space coordinates to a screen-space pixel position"""
+        """Convert a map-space coordinate to a screen-space pixel position.
+
+        Args:
+            x: Map-space x coordinate (from a zone's ``x`` field).
+            y: Map-space y coordinate (from a zone's ``y`` field).
+
+        Returns:
+            Tuple[int, int]: The ``(px, py)`` pixel position on
+            ``self.screen``, using the current :attr:`scale_x`,
+            :attr:`scale_y`, :attr:`offset_x` and :attr:`offset_y`.
+            The y axis is flipped (subtracted rather than added) so
+            that increasing map-space y moves a zone upward on
+            screen, matching conventional graph/math orientation
+            rather than Pygame's own top-down pixel orientation.
+        """
         pos_x = (self.width / 2) + (x - self.offset_x) * self.scale_x
         pos_y = (self.height / 2) + (y - self.offset_y) * self.scale_y
 
@@ -200,6 +266,24 @@ class FlyInRender:
             node_positions: Dict[str, Tuple[int, int]],
             radius: int
     ) -> Dict[int, Tuple[int, int]]:
+        """Lay out a collision-free pixel position for every drone.
+
+        First groups drones by where they currently are: delivered
+        drones are grouped at the end zone, in-transit drones are
+        grouped on the midpoint of the connection they are crossing
+        (keyed by that connection and their pre-transit origin, so
+        drones on different legs never share a group), and every
+        other drone is grouped by its current zone name. Each group
+        is then laid out as a small grid centered on its shared base
+        position, so drones sharing a zone or connection are spread
+        out instead of overlapping, with as many as 5 drones per row
+        in a zone (3 in a mid-connection group, since that space is
+        visually narrower).
+
+        Returns:
+            Dict[int, Tuple[int, int]]: Each drone's target pixel
+            position for this turn, keyed by drone id.
+        """
         spots: Dict[int, Tuple[int, int]] = {}
         groups: Dict[str, List[Any]] = {}
         for drone in engine.drones:
@@ -278,7 +362,29 @@ class FlyInRender:
         connections: List[ConnectionNode],
         duration_sec: float = 1.0
     ) -> bool:
-        """Render one fully animated turn, blocking until it finishes"""
+        """Render one fully animated turn, blocking until it finishes.
+
+        Re-fits the view, lays out this turn's drone positions, then
+        plays a fixed-rate (60 FPS) animation that eases every drone
+        from its previous position (or, on the very first call, from
+        the start zone) to its new one. Each frame draws, in order,
+        the background, every connection line, every zone (as a
+        sprite if one is loaded, otherwise a colored circle, always
+        followed by its name label), every drone (as a bee sprite,
+        flipped to face its direction of travel, or a colored circle
+        if no sprite is loaded), and finally the HUD showing the
+        current turn and delivered/total counts. The window's close
+        button is checked every frame.
+
+        Args:
+            engine: The live simulation engine for this turn. Only
+                read, never mutated.
+            garden_nodes: Every zone on the map, keyed by name.
+            connections: Every connection on the map, drawn as lines
+                between their two endpoints.
+            duration_sec: How long, in seconds, this turn's animation
+                should play before returning control to the caller.
+        """
         self.width, self.height = self.display.get_size()
         self.restart_rect.topright = (self.width - 15, 15)
         self._update_background()
@@ -356,7 +462,6 @@ class FlyInRender:
                 if surf:
                     self.display.blit(surf, surf.get_rect(center=pos))
                 else:
-                    # Fallback rendering if assets are missing
                     if name == engine.end_node.name:
                         color = self.colors["goal"]
                     elif "start" in name.lower():
@@ -416,7 +521,6 @@ class FlyInRender:
                         (px, py - dr - 12)
                     )
 
-            # HUD
             sign_raw = self.raw_sprites.get("sign")
             if sign_raw:
                 sign_scaled = pygame.transform.scale(sign_raw, (240, 110))
